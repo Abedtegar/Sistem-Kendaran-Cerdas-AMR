@@ -22,15 +22,16 @@ from nav_msgs.msg import Odometry
 
 # ---------------- Parameter ----------------
 V_MAX = 0.25            # kecepatan maksimum [m/s]
-V_MIN = 0.08            # kecepatan minimum, supaya mobil tetap bisa belok [m/s]
+V_MIN = 0.2             # kecepatan minimum, supaya mobil tetap bisa belok [m/s]
 K_V = 0.5               # perlambatan dekat target: v = K_V * jarak
 W_MAX = 1.5             # kecepatan sudut maksimum [rad/s]
-R_MIN = 0.5             # radius belok minimum robot [m]  -> UKUR di robot!
-LD = 0.4                # jarak lookahead pure pursuit [m]
-D_ATUR = 2 * R_MIN + LD # jarak lurus sebelum target [m]
-TOL_POS = 0.05          # toleransi posisi [m]
-TOL_THETA = math.radians(10)
-MAX_ULANG = 3           # coba ulang maksimal kalau meleset
+R_MIN = 1             # radius belok minimum robot [m]  -> UKUR di robot!
+LD = 0.5                # jarak lookahead pure pursuit [m]
+D_ATUR = 0.8 * R_MIN + LD # jarak lurus sebelum target [m]
+TOL_POS = 0.1          # toleransi posisi [m]
+TOL_THETA = math.radians(20)
+MAX_ULANG = 1           # coba ulang maksimal kalau meleset
+LOG_SETIAP = 10         # cetak 1 baris log tiap N putaran (10 x 20 ms = 5x per detik)
 r = 0.0975              # jari-jari roda P3-DX [m]
 L = 0.331               # jarak antar roda P3-DX [m]
 
@@ -62,7 +63,8 @@ def kejar(xr, yr, tr, tx, v, arah):
         k = k_max if ly >= 0 else -k_max
     else:
         k = batas(2 * ly / (lx * lx + ly * ly), -k_max, k_max)
-    return arah * v, batas(v * k, -W_MAX, W_MAX)
+    hitung = {"tx": tx, "lx": lx, "ly": ly, "k": k}  # untuk log
+    return arah * v, batas(v * k, -W_MAX, W_MAX), hitung
 
 
 def arah_atur(xr, yr, tr):
@@ -93,7 +95,9 @@ if odom["pose"] is None:
 
 def kirim(v, w):
     """(v, w) -> kecepatan sudut roda P3-DX [kiri, kanan] (rad/s)."""
-    p3dx.setWheelVel(clientID, motorHandle, [(v - w * L / 2) / r, (v + w * L / 2) / r])
+    roda = [(v - w * L / 2) / r, (v + w * L / 2) / r]
+    p3dx.setWheelVel(clientID, motorHandle, roda)
+    return roda
 
 
 # ---------------- Program utama ----------------
@@ -123,6 +127,22 @@ while True:
     arah = arah_atur(xr, yr, tr)
     ulang = 0
     v_h = w_h = 0.0
+    n = 0
+    t_mulai = time.monotonic()
+    px, py, pt = odom["pose"]
+    print("\n=== TARGET BARU ===")
+    print("Pose robot (odom) : x %+.3f  y %+.3f  theta %+7.1f deg" % (px, py, math.degrees(pt)))
+    print("Target (odom)     : x %+.3f  y %+.3f  theta %+7.1f deg"
+          % (target[0], target[1], math.degrees(target[2])))
+    print("Robot di frame target: xr %+.3f  yr %+.3f  tr %+.1f deg  (jarak %.3f m)"
+          % (xr, yr, math.degrees(tr), math.hypot(xr, yr)))
+    print("Cek langsung MASUK: xr <= -D_ATUR (%.2f)? %s | siap (lurus & cukup jauh)? %s"
+          % (-D_ATUR, xr <= -D_ATUR, siap))
+    print("Mode awal: %s%s" % (mode, "" if mode == "MASUK" else
+                                 " arah %s" % ("MAJU" if arah > 0 else "MUNDUR")))
+    print("\n %6s %-5s | %7s %7s %7s | %7s %7s %7s | %6s %6s %6s %6s | %6s %6s | %6s %6s | %6s %6s"
+          % ("t[s]", "mode", "x", "y", "th[deg]", "xr", "yr", "tr[deg]",
+             "tx", "lx", "ly", "kappa", "v_cmd", "w_cmd", "v", "w", "phiL", "phiR"))
     try:
         while True:
             if time.monotonic() - odom["t"] > 0.5:
@@ -130,26 +150,42 @@ while True:
                 break
             xr, yr, tr = frame_target(odom["pose"], target)
 
+            t_now = time.monotonic() - t_mulai
+
             if mode == "MASUK" and xr >= 0:          # sudah sampai / melewati target
-                if (abs(yr) < TOL_POS and abs(tr) < TOL_THETA) or ulang >= MAX_ULANG:
+                ok_y, ok_t = abs(yr) < TOL_POS, abs(tr) < TOL_THETA
+                print("\n>> [%.2f s] Melewati target (xr %+.3f >= 0): |yr| %.3f < %.2f? %s,"
+                      " |tr| %.1f < %.0f deg? %s, ulang %d/%d"
+                      % (t_now, xr, abs(yr), TOL_POS, ok_y, abs(math.degrees(tr)),
+                         math.degrees(TOL_THETA), ok_t, ulang, MAX_ULANG))
+                if (ok_y and ok_t) or ulang >= MAX_ULANG:
                     break
                 ulang += 1
                 mode, arah = "ATUR", arah_atur(xr, yr, tr)
+                print(">> Meleset -> ATUR (coba ulang ke-%d), arah %s"
+                      % (ulang, "MAJU" if arah > 0 else "MUNDUR"))
             if mode == "ATUR" and xr <= -D_ATUR:
                 mode = "MASUK"
+                print("\n>> [%.2f s] xr %+.3f <= -D_ATUR %.2f -> MASUK" % (t_now, xr, -D_ATUR))
 
             if mode == "MASUK":
                 v = batas(K_V * math.hypot(xr, yr), V_MIN, V_MAX)
-                v, w = kejar(xr, yr, tr, xr + LD, v, +1)
+                v, w, h = kejar(xr, yr, tr, xr + LD, v, +1)
             else:
-                v, w = kejar(xr, yr, tr, xr - LD, 0.8 * V_MAX, arah)
+                v, w, h = kejar(xr, yr, tr, xr - LD, 0.8 * V_MAX, arah)
 
             v_h = 0.85 * v_h + 0.15 * v                # akselerasi halus
             w_h = 0.85 * w_h + 0.15 * w
             w_h = batas(w_h, -abs(v_h) / R_MIN, abs(v_h) / R_MIN)   # mobil: tak belok saat diam
-            kirim(v_h, w_h)
-            print("\r%-5s jarak %.2f m | err theta %+6.1f deg | v %+.2f w %+.2f   "
-                  % (mode, math.hypot(xr, yr), math.degrees(-tr), v_h, w_h), end="", flush=True)
+            phiL, phiR = kirim(v_h, w_h)
+            if n % LOG_SETIAP == 0:
+                px, py, pt = odom["pose"]
+                print(" %6.2f %-5s | %+7.3f %+7.3f %+7.1f | %+7.3f %+7.3f %+7.1f |"
+                      " %+6.2f %+6.2f %+6.2f %+6.2f | %+6.2f %+6.2f | %+6.2f %+6.2f | %+6.2f %+6.2f"
+                      % (t_now, mode, px, py, math.degrees(pt), xr, yr, math.degrees(tr),
+                         h["tx"], h["lx"], h["ly"], h["k"], v, w, v_h, w_h, phiL, phiR),
+                      flush=True)
+            n += 1
             time.sleep(0.02)                          # 50 Hz
     except KeyboardInterrupt:
         print("\nDibatalkan.")
