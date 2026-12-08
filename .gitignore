@@ -1,0 +1,17 @@
+# Folder tugas lain, bukan bagian proyek pose control ini
+Coppelia_MObjectFollower-main-alan/
+Coppelia_MObjectFollower-main-alan.zip
+m_MultiPoseC-main/
+
+# Lingkungan Python lokal (buat ulang dengan requirements.txt)
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Editor / OS
+.vscode/
+*.swp
+*~
+Thumbs.db
+desktop.ini
